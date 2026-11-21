@@ -8,9 +8,10 @@
 .Os
 .Sh NAME
 .Nm kldinfo
-.Nd show KLD module (.ko) file dependency and version information
+.Nd show kld file dependency and version
 .Sh SYNOPSIS
 .Nm
+.Op Fl -libxo
 .Op Fl rv
 .Ar modname | Ar modpath | Ar kernel
 .Op ...
@@ -38,6 +39,13 @@ It does not hurt to specify it though.
 .Pp
 The following options are available:
 .Bl -tag -width indent
+.It Fl -libxo
+Generate output via
+.Xr libxo 3
+in a selection of different human and machine readable formats.
+See
+.Xr xo_options 7
+for details on command line arguments.
 .It Fl r
 Extract version information of found objects.
 Otherwise print only dependencies.
@@ -55,10 +63,12 @@ will show all modules builtin into the kernel along with their corresponding
 information.
 Note, the output can be very excessive.
 .Sh FILES
-.Va /boot/modules
-and
-.Va /boot/kernel
-are directories containing loadable modules by default.
+.Bl -tag -width "/boot/modules"
+.It Pa /boot/kernel
+base system module directory
+.It Pa /boot/modules
+third-party module directory
+.El
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES

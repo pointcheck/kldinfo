@@ -21,23 +21,42 @@
 #include <sysexits.h>
 #include <unistd.h>
 
+#define	BINARY		"_binary_"
+#define	BINARY_START	"_start"
 #define	DEPEND_ON	"_depend_on_"
-#define	FIRMWARE	"firmware_list"
 #define	METADATA	"_metadata"
 #define	MODULE_PATH	"kern.module_path"
 #define	SYSCTL		"sysctl__"
 #define	VERSION		"_version"
 
+static bool		print_bin;
 static bool		print_ver;
 static bool		verbose;
 
 static void
 usage(void)
 {
-	xo_error("usage: %s [-rv] file ...\n", getprogname());
+	xo_error("usage: %s [-abrv] file ...\n", getprogname());
 	xo_close_container("kldinfo");
 	xo_finish();
 	exit(EX_USAGE);
+}
+
+/*
+ * Extract binary blob name, offset and size from symbol and fine-print them.
+ */
+static void
+fineprint_binary(char *sym_name, char *subs, size_t offset, size_t size)
+{
+	char *bin_name = sym_name + sizeof(BINARY) - 1;
+	int bin_name_len = subs - sym_name - sizeof(BINARY) + 1;
+
+	xo_open_instance("binary");
+	xo_emit("BINARY: {:binary/%-28.*s/%.*s} "
+	    "OFFSET:  {:offset/0x%-26lx/0x%lx} "
+	    "SIZE:    {:size/%-28u/%u}\n",
+	    bin_name_len, bin_name, offset, size);
+	xo_close_instance("binary");
 }
 
 /*
@@ -52,7 +71,7 @@ fineprint_depend(char *sym_name, char *subs, uint32_t ver1, uint32_t ver2,
 	int mod_name_len = subs - sym_name - 1;
 
 	xo_open_instance("dependency");
-	xo_emit("MODULE: {:module/%-28.*s/%.*s} DEPENDS: {:depends/%-28s/%s} "
+	xo_emit("OBJECT: {:object/%-28.*s/%.*s} DEPENDS: {:depends/%-28s/%s} "
 	        "VERSION: {:ver_pref/%7u} {:ver_min/%7u} {:ver_max/%7u}\n",
 		mod_name_len, mod_name, dep_name, ver1, ver2, ver3);
 	xo_close_instance("dependency");
@@ -67,10 +86,10 @@ fineprint_version(char *sym_name, char *subs, uint32_t ver1)
 	char *obj_name = sym_name + 1;
 	int obj_name_len = subs - sym_name - 1;
 
-	xo_open_instance("object");
-	xo_emit("OBJECT: {:object/%-28.*s/%.*s} VERSION: {:version/%-7u/%u}\n",
+	xo_open_instance("module");
+	xo_emit("MODULE: {:module/%-28.*s/%.*s} VERSION: {:version/%-7u/%u}\n",
 		obj_name_len, obj_name, ver1);
-	xo_close_instance("object");
+	xo_close_instance("module");
 }
 
 /*
@@ -140,7 +159,7 @@ process_module_file(char *filename)
 {
 	Elf_Scn *elf_scn = NULL;
 	Elf *elf;
-	size_t deps_count = 0, scn_stab = 0;
+	size_t binary_count = 0, deps_count = 0, scn_stab = 0;
 	int fd;
 
 	if ((fd = open(filename, O_RDONLY)) < 0)
@@ -248,18 +267,6 @@ process_module_file(char *filename)
 					    "ver3 = 0x%0x (%u)\n",
 					    ver1, ver1, ver2, ver2, ver3, ver3);
 
-				if (strstr(sym_name, FIRMWARE) != NULL) {
-					if (verbose) {
-						printf("    Firmware list: ");
-						for (size_t j = 0;
-						    j < sym.st_size; j++)
-							printf("%02X ",
-							    addr[j]);
-						printf("\n");
-					}
-					/* TO-DO */
-				}
-
 				char *subs;
 
 				/* Kobj symbols begin with underscore */
@@ -277,6 +284,16 @@ process_module_file(char *filename)
 					deps_count++;
 					continue;
 				}
+				if (print_bin &&
+				    strstr(sym_name, BINARY) != NULL) {
+				    subs = strstr(sym_name, BINARY_START);
+					if (subs != NULL) {
+						fineprint_binary(sym_name, subs,
+						    sym.st_value, sym.st_size);
+						binary_count++;
+						continue;
+					}
+				}
 				if (print_ver &&
 				   (subs = strstr(sym_name, VERSION)) != NULL)
 					fineprint_version(sym_name, subs, ver1);
@@ -285,7 +302,10 @@ process_module_file(char *filename)
 	}
 	elf_end(elf);
 	xo_close_list("items");
-	xo_emit("DEPS_COUNT: {:deps_count/%d}\n", deps_count);
+	if (deps_count)
+		xo_emit("DEPS_COUNT: {:deps_count/%d}\n", deps_count);
+	if (binary_count)
+		xo_emit("BINARY_COUNT: {:binary_count/%d}\n", binary_count);
 	xo_close_instance("file");
 }
 
@@ -310,8 +330,15 @@ main(int argc, char *argv[])
 	if (elf_version(EV_CURRENT) == EV_NONE)
 		xo_errx(EX_SOFTWARE, "ELF library too old");
 
-	while ((opt = getopt(argc, argv, "rv")) != -1) {
+	while ((opt = getopt(argc, argv, "abrv")) != -1) {
 		switch (opt) {
+		case 'a':
+			print_bin = true;
+			print_ver = true;
+			break;
+		case 'b':
+			print_bin = true;
+			break;
 		case 'r':
 			print_ver = true;
 			break;

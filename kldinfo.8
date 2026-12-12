@@ -12,7 +12,7 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl -libxo
-.Op Fl rv
+.Op Fl abrv
 .Ar modname | Ar modpath | Ar kernel
 .Op ...
 .Sh DESCRIPTION
@@ -46,8 +46,13 @@ in a selection of different human and machine readable formats.
 See
 .Xr xo_options 7
 for details on command line arguments.
+.It Fl a
+Extract all recognizable data,
+including binary blob names and module version info.
+.It Fl b
+Extract embedded binary blob names, their offset and size info.
 .It Fl r
-Extract version information of found objects.
+If set, extract version information of found objects.
 Otherwise print only dependencies.
 .It Fl v
 Be more verbose when parsing ELF.
@@ -72,10 +77,10 @@ third-party module directory
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES
-Show info about module by module name, in this case
+Show all recognizable info about module by module name, in this case
 .Ar iic :
 .Pp
-.Dl kldinfo iic
+.Dl kldinfo -a iic
 .Pp
 Show info about module by file name within the module path:
 .Pp

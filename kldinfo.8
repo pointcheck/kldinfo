@@ -12,7 +12,7 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl -libxo
-.Op Fl rv
+.Op Fl bdrv
 .Ar modname | Ar modpath | Ar kernel
 .Op ...
 .Sh DESCRIPTION
@@ -22,6 +22,8 @@ utility parses ELF header of KLD
 .Ar modname Ns Pa .ko ,
 then searches for available Kernel Loadable objects and shows their dependency
 and version information.
+It can also show info about embedded binary blobs,
+that are commonly used to store firmware.
 If pathname
 .Ar modpath
 is given, the utility tries to open it directly, it quits if open fails.
@@ -46,12 +48,17 @@ in a selection of different human and machine readable formats.
 See
 .Xr xo_options 7
 for details on command line arguments.
+.It Fl b
+Extract only embedded binary blob names, their offset and size info.
+.It Fl d
+Extract only dependency information of found objects.
 .It Fl r
-Extract version information of found objects.
-Otherwise print only dependencies.
+Extract only version information of found objects.
 .It Fl v
-Be more verbose when parsing ELF.
+Be more verbose when parsing ELF (off by default).
 .El
+.Pp
+Default behavior is to show all the above.
 .Pp
 The kernel file
 .Va /boot/kernel/kernel
@@ -72,7 +79,7 @@ third-party module directory
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES
-Show info about module by module name, in this case
+Show all recognizable info about module by module name, in this case
 .Ar iic :
 .Pp
 .Dl kldinfo iic

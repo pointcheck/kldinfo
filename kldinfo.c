@@ -26,6 +26,7 @@
 #define	DEPEND_ON	"_depend_on_"
 #define	METADATA	"_metadata"
 #define	MODULE_PATH	"kern.module_path"
+#define	MODULE_PNP	"_module_pnp_"
 #define	SYSCTL		"sysctl__"
 #define	VERSION		"_version"
 
@@ -35,13 +36,14 @@
  */
 static bool	print_bin = true;
 static bool	print_dep = true;
+static bool	print_pnp = true;
 static bool	print_ver = true;
 static bool	verbose = false;
 
 static void
 usage(void)
 {
-	xo_error("usage: %s [-bdrv] file ...\n", getprogname());
+	xo_error("usage: %s [-bdprv] file ...\n", getprogname());
 	xo_close_container("kldinfo");
 	xo_finish();
 	exit(EX_USAGE);
@@ -59,7 +61,7 @@ fineprint_binary(char *sym_name, char *subs, size_t offset, size_t size)
 	xo_open_instance("binary");
 	xo_emit("BINARY: {:binary/%-28.*s/%.*s} "
 	    "OFFSET:  {:offset/0x%-26lx/0x%lx} "
-	    "SIZE:    {:size/%-26u/0x%lx}\n",
+	    "SIZE:    {:size/0x%-26lx/0x%lx}\n",
 	    bin_name_len, bin_name, offset, size);
 	xo_close_instance("binary");
 }
@@ -80,6 +82,23 @@ fineprint_depend(char *sym_name, char *subs, uint32_t ver1, uint32_t ver2,
 	        "VERSION: {:ver_pref/%7u} {:ver_min/%7u} {:ver_max/%7u}\n",
 		mod_name_len, mod_name, dep_name, ver1, ver2, ver3);
 	xo_close_instance("dependency");
+}
+
+/*
+ * Extract and fine-print pnp info.
+ */
+static void
+fineprint_pnp(char *sym_name, size_t offset, size_t size)
+{
+	char *pnp_name = sym_name + sizeof(MODULE_PNP) - 1;
+	int pnp_name_len = strlen(pnp_name);
+
+	xo_open_instance("pnp");
+	xo_emit("PNP:    {:pnp/%-28.*s/%.*s} "
+	    "OFFSET:  {:offset/0x%-26lx/0x%lx} "
+	    "SIZE:    {:size/0x%-26lx/0x%lx}\n",
+	    pnp_name_len, pnp_name, offset, size);
+	xo_close_instance("pnp");
 }
 
 /*
@@ -164,7 +183,7 @@ process_module_file(char *filename)
 {
 	Elf_Scn *elf_scn = NULL;
 	Elf *elf;
-	size_t binary_count = 0, deps_count = 0, scn_stab = 0;
+	size_t binary_count = 0, deps_count = 0, pnp_count = 0, scn_stab = 0;
 	int fd;
 
 	if ((fd = open(filename, O_RDONLY)) < 0)
@@ -300,6 +319,12 @@ process_module_file(char *filename)
 						continue;
 					}
 				}
+				if (print_pnp && strstr(sym_name, MODULE_PNP) != NULL) {
+					fineprint_pnp(sym_name, sym.st_value,
+					    sym.st_size);
+					pnp_count++;
+					continue;
+				}
 				if (print_ver &&
 				   (subs = strstr(sym_name, VERSION)) != NULL)
 					fineprint_version(sym_name, subs, ver1);
@@ -312,6 +337,8 @@ process_module_file(char *filename)
 		xo_emit("DEPS_COUNT: {:deps_count/%d}\n", deps_count);
 	if (binary_count)
 		xo_emit("BINARY_COUNT: {:binary_count/%d}\n", binary_count);
+	if (pnp_count)
+		xo_emit("PNP_COUNT: {:pnp_count/%d}\n", pnp_count);
 	xo_close_instance("file");
 }
 
@@ -336,20 +363,28 @@ main(int argc, char *argv[])
 	if (elf_version(EV_CURRENT) == EV_NONE)
 		xo_errx(EX_SOFTWARE, "ELF library too old");
 
-	while ((opt = getopt(argc, argv, "bdrv")) != -1) {
+	while ((opt = getopt(argc, argv, "bdprv")) != -1) {
 		switch (opt) {
 			break;
 		case 'b':
 			print_dep = false;
 			print_ver = false;
+			print_pnp = false;
 			break;
 		case 'd':
 			print_bin = false;
+			print_ver = false;
+			print_pnp = false;
+			break;
+		case 'p':
+			print_bin = false;
+			print_dep = false;
 			print_ver = false;
 			break;
 		case 'r':
 			print_dep = false;
 			print_bin = false;
+			print_pnp = false;
 			break;
 		case 'v':
 			verbose = true;

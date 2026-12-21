@@ -8,11 +8,10 @@
 .Os
 .Sh NAME
 .Nm kldinfo
-.Nd show kld file dependency and version
+.Nd show KLD module (.ko) file dependency and version information
 .Sh SYNOPSIS
 .Nm
-.Op Fl -libxo
-.Op Fl bdrv
+.Op Fl abprv
 .Ar modname | Ar modpath | Ar kernel
 .Op ...
 .Sh DESCRIPTION
@@ -22,8 +21,7 @@ utility parses ELF header of KLD
 .Ar modname Ns Pa .ko ,
 then searches for available Kernel Loadable objects and shows their dependency
 and version information.
-It can also show info about embedded binary blobs,
-that are commonly used to store firmware.
+It can show info about embedded binary blobs and PNP IDs.
 If pathname
 .Ar modpath
 is given, the utility tries to open it directly, it quits if open fails.
@@ -41,24 +39,19 @@ It does not hurt to specify it though.
 .Pp
 The following options are available:
 .Bl -tag -width indent
-.It Fl -libxo
-Generate output via
-.Xr libxo 3
-in a selection of different human and machine readable formats.
-See
-.Xr xo_options 7
-for details on command line arguments.
+.It Fl a
+Extract and show all recognizable information.
 .It Fl b
-Extract only embedded binary blob names, their offset and size info.
-.It Fl d
-Extract only dependency information of found objects.
+Include information about embedded binary blobs.
+.It Fl p
+Include embedded PNP IDs.
 .It Fl r
-Extract only version information of found objects.
+Include version information of found objects.
 .It Fl v
-Be more verbose when parsing ELF (off by default).
+Be more verbose when parsing ELF.
 .El
 .Pp
-Default behavior is to show all the above.
+By default, only dependency information is shown.
 .Pp
 The kernel file
 .Va /boot/kernel/kernel
@@ -70,16 +63,14 @@ will show all modules builtin into the kernel along with their corresponding
 information.
 Note, the output can be very excessive.
 .Sh FILES
-.Bl -tag -width "/boot/modules"
-.It Pa /boot/kernel
-base system module directory
-.It Pa /boot/modules
-third-party module directory
-.El
+.Va /boot/modules
+and
+.Va /boot/kernel
+are directories containing loadable modules by default.
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES
-Show all recognizable info about module by module name, in this case
+Show info about module by module name, in this case
 .Ar iic :
 .Pp
 .Dl kldinfo iic

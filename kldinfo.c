@@ -34,16 +34,15 @@
  * By default print all the info we can extract.
  * Verbosity is turned off.
  */
-static bool	print_bin = true;
-static bool	print_dep = true;
-static bool	print_pnp = true;
-static bool	print_ver = true;
-static bool	verbose = false;
+static bool	print_bin;
+static bool	print_pnp;
+static bool	print_ver;
+static bool	verbose;
 
 static void
 usage(void)
 {
-	xo_error("usage: %s [-bdprv] file ...\n", getprogname());
+	xo_error("usage: %s [-abprv] file ...\n", getprogname());
 	xo_close_container("kldinfo");
 	xo_finish();
 	exit(EX_USAGE);
@@ -88,17 +87,20 @@ fineprint_depend(char *sym_name, char *subs, uint32_t ver1, uint32_t ver2,
  * Extract and fine-print pnp info.
  */
 static void
-fineprint_pnp(char *sym_name, size_t offset, size_t size)
+fineprint_pnp(char *sym_name, void *addr, size_t size)
 {
 	char *pnp_name = sym_name + sizeof(MODULE_PNP) - 1;
 	int pnp_name_len = strlen(pnp_name);
 
 	xo_open_instance("pnp");
 	xo_emit("PNP:    {:pnp/%-28.*s/%.*s} "
-	    "OFFSET:  {:offset/0x%-26lx/0x%lx} "
+	    "ADDR:  {:addr/0x%-26lx/0x%lx} "
 	    "SIZE:    {:size/0x%-26lx/0x%lx}\n",
-	    pnp_name_len, pnp_name, offset, size);
+	    pnp_name_len, pnp_name, addr, size);
 	xo_close_instance("pnp");
+	for (int i = 0; i < size; i++)
+		printf("0x%02X (%c) ", *((char*)addr + i), *((char*)addr + i)); 
+	printf("\n");
 }
 
 /*
@@ -302,8 +304,7 @@ process_module_file(char *filename)
 				/* Hide sysctl objects */
 				if (strstr(sym_name, SYSCTL) != NULL)
 					continue;
-				if (print_dep &&
-				    (subs = strstr(sym_name, DEPEND_ON)) != NULL) {
+				if ((subs = strstr(sym_name, DEPEND_ON)) != NULL) {
 					fineprint_depend(sym_name, subs, ver1,
 					    ver2, ver3);
 					deps_count++;
@@ -320,7 +321,7 @@ process_module_file(char *filename)
 					}
 				}
 				if (print_pnp && strstr(sym_name, MODULE_PNP) != NULL) {
-					fineprint_pnp(sym_name, sym.st_value,
+					fineprint_pnp(sym_name, addr,
 					    sym.st_size);
 					pnp_count++;
 					continue;
@@ -363,28 +364,22 @@ main(int argc, char *argv[])
 	if (elf_version(EV_CURRENT) == EV_NONE)
 		xo_errx(EX_SOFTWARE, "ELF library too old");
 
-	while ((opt = getopt(argc, argv, "bdprv")) != -1) {
+	while ((opt = getopt(argc, argv, "abprv")) != -1) {
 		switch (opt) {
 			break;
-		case 'b':
-			print_dep = false;
-			print_ver = false;
-			print_pnp = false;
+		case 'a':
+			print_bin = true;
+			print_pnp = true;
+			print_ver = true;
 			break;
-		case 'd':
-			print_bin = false;
-			print_ver = false;
-			print_pnp = false;
+		case 'b':
+			print_bin = true;
 			break;
 		case 'p':
-			print_bin = false;
-			print_dep = false;
-			print_ver = false;
+			print_pnp = true;
 			break;
 		case 'r':
-			print_dep = false;
-			print_bin = false;
-			print_pnp = false;
+			print_ver = true;
 			break;
 		case 'v':
 			verbose = true;

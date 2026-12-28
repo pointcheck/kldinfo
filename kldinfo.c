@@ -5,6 +5,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/module.h>
 #include <sys/sysctl.h>
 #include <sys/stat.h>
 
@@ -38,6 +39,90 @@ static bool	print_bin;
 static bool	print_pnp;
 static bool	print_ver;
 static bool	verbose;
+
+/*
+ * Perform relocation for given section number and address.
+ */
+static void
+rela_sym(Elf *elf, GElf_Sym *sym, void *addr)
+{
+	Elf_Scn *scn = NULL;
+
+	if (verbose)
+		printf("\tRela for: section #%hu, value = 0x%zx, "
+		    "addr = %p, size = %zu", sym->st_shndx, sym->st_value,
+		    addr, sym->st_size);
+	
+	while ((scn = elf_nextscn(elf, scn)) != NULL) {
+		GElf_Shdr sh;
+
+		if (gelf_getshdr(scn, &sh) == NULL) {
+			xo_warnx("no section header for %p", scn);
+			continue;
+		}
+		if (sh.sh_type != SHT_RELA && sh.sh_type != SHT_REL)
+			continue;
+		if (sh.sh_info != sym->st_shndx)
+			continue;
+		if (sh.sh_entsize == 0)
+			continue; /* bogus entry */
+
+		/* We found .rel.rodata or .rela.rodata section */
+		size_t count = sh.sh_size / sh.sh_entsize;
+		    
+		if (verbose)
+			printf("\tFound rela table for .rodata: entsize = %zu,"
+			    " count = %zu\n",
+			    sh.sh_entsize, count);
+		    
+		Elf_Data *data = elf_getdata(scn, NULL);
+		if (data == NULL)
+			xo_errx(EX_DATAERR, "Cannot get rela for sect #%hu: %s",
+			    sym->st_shndx, elf_errmsg(elf_errno()));
+
+		for (size_t i = 0; i < count; i++) {
+			if (sh.sh_type == SHT_RELA) {
+				GElf_Sym target_sym;
+				GElf_Rela rela;
+
+				gelf_getrela(data, i, &rela);
+				size_t sym_idx = GELF_R_SYM(rela.r_info);
+
+				if (rela.r_offset >= sym->st_value &&
+				    rela.r_offset < sym->st_value + sym->st_size) {
+					if (verbose)
+					    printf("\tRela[%lu] r_offset = 0x%zx,"
+					        " sym_idx = %zu, r_addend = 0x%zx\n",
+						i, rela.r_offset, sym_idx,
+						rela.r_addend);
+					void *base = addr - sym->st_value;
+					void *entry = base + rela.r_offset;
+					void *val = base + rela.r_addend;
+					memcpy(entry, &val, sizeof(void*));
+				}
+			}
+			if (sh.sh_type == SHT_REL) {
+				GElf_Sym target_sym;
+				GElf_Rel rel;
+
+				gelf_getrel(data, i, &rel);
+				size_t sym_idx = GELF_R_SYM(rel.r_info);
+
+				if (rel.r_offset >= sym->st_value &&
+				    rel.r_offset < sym->st_value + sym->st_size) {
+					if (verbose)
+					    printf("\tRel[%lu] r_offset = 0x%zx,"
+					        " sym_idx = %zu\n",
+						i, rel.r_offset, sym_idx);
+					void *base = addr - sym->st_value;
+					void *entry = base + rel.r_offset;
+					*(size_t*)entry = (size_t)base +
+						*(size_t*)entry;
+				}
+			}
+		}
+	}
+}
 
 static void
 usage(void)
@@ -98,9 +183,14 @@ fineprint_pnp(char *sym_name, void *addr, size_t size)
 	    "SIZE:    {:size/0x%-26lx/0x%lx}\n",
 	    pnp_name_len, pnp_name, addr, size);
 	xo_close_instance("pnp");
-	for (int i = 0; i < size; i++)
-		printf("0x%02X (%c) ", *((char*)addr + i), *((char*)addr + i)); 
-	printf("\n");
+	if (verbose) {
+		for (int i = 0; i < size; i++)
+			printf("0x%02X (%c) ", *((char*)addr + i), *((char*)addr + i)); 
+		printf("\n");
+		printf("\tpnp.descr = %s, pnp.bus = %s\n",
+			((struct mod_pnp_match_info*)addr)->descr,
+			((struct mod_pnp_match_info*)addr)->bus);
+	}
 }
 
 /*
@@ -198,7 +288,19 @@ process_module_file(char *filename)
 	if (verbose)
 		printf("Section names are in section #%lu\n", scn_stab);
 
+	GElf_Ehdr ehdr;
 	GElf_Shdr sh;
+
+	/*
+	 * For simplicity, we do not allow processing modules of a different
+	 * ELF class than this machine.
+	 */
+
+	gelf_getehdr(elf, &ehdr);
+	if (ehdr.e_ident[EI_CLASS] == ELFCLASS32 && sizeof(void*) == 8)
+		xo_errx(EX_DATAERR, "Cannot process ELF32 on 64 bit machine!");
+	if (ehdr.e_ident[EI_CLASS] == ELFCLASS64 && sizeof(void*) == 4)
+		xo_errx(EX_DATAERR, "Cannot process ELF64 on 32 bit machine!");
 
 	xo_open_instance("file");
 	xo_emit("FILE: {:filename/%s}\n", filename);
@@ -321,8 +423,8 @@ process_module_file(char *filename)
 					}
 				}
 				if (print_pnp && strstr(sym_name, MODULE_PNP) != NULL) {
-					fineprint_pnp(sym_name, addr,
-					    sym.st_size);
+					rela_sym(elf, &sym, addr);
+					fineprint_pnp(sym_name, addr, sym.st_size);
 					pnp_count++;
 					continue;
 				}

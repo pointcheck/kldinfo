@@ -41,6 +41,74 @@ static bool	print_ver;
 static bool	verbose;
 
 /*
+ * Decode and print PNP INFO entry using format provided in descr.
+ */
+static void
+pnp_entry_decode(const char* descr, const void *data, int entry_len)
+{
+	char *tuple, *tofree, *string, *name;
+
+	/* Tokenize descr string, walk over it, interpret data by type */
+
+	tofree = string = strdup(descr);
+	if (tofree == NULL)
+		xo_err(EX_OSERR, "can't strdup()");
+
+	xo_open_instance("pnp_table_entry");
+	xo_emit("TYPE:    {:type/%-10s/%s} DATA:    ", "pnp_data");
+	while ((tuple = strsep(&string, ";")) != NULL) {
+		if (tuple[0] == 0x0)
+			break; /* End of descr */
+		if ((name = index(tuple, ':')) == NULL) {
+			xo_warnx("bogus tuple %s in pnp info descr %s",
+				tuple, descr);
+			continue;
+		}
+		*name++ = 0x0;
+
+		/* Print field name, type and value by obtained its type. */
+
+		if (strcmp(tuple, "U32") == 0 || strcmp(tuple, "V32") == 0) {
+			xo_emit("{a:/0x%08x:%s/0x%08x} ", name, *(uint32_t *)data, name);
+			data += 4;
+		}
+		else if (strcmp(tuple, "W32") == 0) {
+			xo_emit("{a:/0x%04x:%s/0x%04x} ", name, *(uint16_t *)data, name);
+			data += 2;
+			xo_emit("{a:/0x%04x:%s/0x%04x} ", name, *(uint16_t *)data, name);
+			data += 2;
+		}
+		else if (strcmp(tuple, "E") == 0) {
+			xo_emit("{a:/%X:%s/%X} ", name, *(uint32_t *)data, name);
+			data += 4;
+		}
+		else if (strcmp(tuple, "U16") == 0 || strcmp(tuple, "L16") == 0 ||
+			 strcmp(tuple, "G16") == 0 || strcmp(tuple, "M16") == 0 ||
+			 strcmp(tuple, "V16") == 0) {
+			xo_emit("{a:/0x%04x:%s/0x%04x} ", name, *(uint16_t *)data, name);
+			data += 2;
+		}
+		else if (strcmp(tuple, "U8") == 0 || strcmp(tuple, "V8") == 0) {
+			xo_emit("{a:/0x%02x:%s/0x%02x} ", name, *(uint8_t *)data, name);
+			data += 1;
+		}
+		else if (strcmp(tuple, "Z") == 0 || strcmp(tuple, "D") == 0) {
+			xo_emit("{a:/%s:%s/%s} ", name, (char *)data, name);
+			data += sizeof(void *);
+		}
+		else if (strcmp(tuple, "P") == 0) { /* Ignore this pointer */
+			data += sizeof(void *);
+		}
+		else if (strcmp(tuple, "T") == 0) { /* Key for whole table - stop */
+			data += sizeof(void *);
+		}
+	}
+	xo_emit("\n");
+	xo_close_instance("pnp_table_entry");
+	free(tofree);
+}
+
+/*
  * Perform relocation for given section number and address.
  */
 static void
@@ -50,7 +118,7 @@ rela_sym(Elf *elf, GElf_Sym *sym, void *addr)
 
 	if (verbose)
 		printf("\tRela for: section #%hu, value = 0x%zx, "
-		    "addr = %p, size = %zu", sym->st_shndx, sym->st_value,
+		    "addr = %p, size = %zu\n", sym->st_shndx, sym->st_value,
 		    addr, sym->st_size);
 	
 	while ((scn = elf_nextscn(elf, scn)) != NULL) {
@@ -98,7 +166,7 @@ rela_sym(Elf *elf, GElf_Sym *sym, void *addr)
 					void *base = addr - sym->st_value;
 					void *entry = base + rela.r_offset;
 					void *val = base + rela.r_addend;
-					memcpy(entry, &val, sizeof(void*));
+					memcpy(entry, &val, sizeof(void *));
 				}
 			}
 			if (sh.sh_type == SHT_REL) {
@@ -162,35 +230,53 @@ fineprint_depend(char *sym_name, char *subs, uint32_t ver1, uint32_t ver2,
 	int mod_name_len = subs - sym_name - 1;
 
 	xo_open_instance("dependency");
-	xo_emit("OBJECT: {:object/%-28.*s/%.*s} DEPENDS: {:depends/%-28s/%s} "
+	xo_emit("TYPE:    {:type/%-10s/%s} "
+		"NAME:    {:object/%-28.*s/%.*s} DEPENDS: {:depends/%-28s/%s} "
 	        "VERSION: {:ver_pref/%7u} {:ver_min/%7u} {:ver_max/%7u}\n",
-		mod_name_len, mod_name, dep_name, ver1, ver2, ver3);
+		"object", mod_name_len, mod_name, dep_name, ver1, ver2, ver3);
 	xo_close_instance("dependency");
 }
 
+typedef struct { uint32_t vid; uint32_t pid;} pnp_info_entry_t;
 /*
  * Extract and fine-print pnp info.
  */
 static void
-fineprint_pnp(char *sym_name, void *addr, size_t size)
+fineprint_pnpinfo(char *sym_name, void *addr, size_t size)
 {
+	struct mod_pnp_match_info *pnp_info = (struct mod_pnp_match_info*)addr;
 	char *pnp_name = sym_name + sizeof(MODULE_PNP) - 1;
 	int pnp_name_len = strlen(pnp_name);
 
-	xo_open_instance("pnp");
-	xo_emit("PNP:    {:pnp/%-28.*s/%.*s} "
-	    "ADDR:  {:addr/0x%-26lx/0x%lx} "
-	    "SIZE:    {:size/0x%-26lx/0x%lx}\n",
-	    pnp_name_len, pnp_name, addr, size);
-	xo_close_instance("pnp");
 	if (verbose) {
-		for (int i = 0; i < size; i++)
-			printf("0x%02X (%c) ", *((char*)addr + i), *((char*)addr + i)); 
-		printf("\n");
-		printf("\tpnp.descr = %s, pnp.bus = %s\n",
-			((struct mod_pnp_match_info*)addr)->descr,
-			((struct mod_pnp_match_info*)addr)->bus);
+		printf("\tpnp.descr = %p, pnp.bus = %p, pnp.table = %p,"
+			" entry_size = %d, entries = %d\n",
+			pnp_info->descr, pnp_info->bus, pnp_info->table,
+			pnp_info->entry_len, pnp_info->num_entry);
 	}
+	if (pnp_info->bus != NULL) {
+		/* Remove bus name from device name. */
+		size_t bus_len = strlen(pnp_info->bus);
+		pnp_name += bus_len + 1;
+		pnp_name_len -= bus_len + 1;
+	}
+	xo_open_instance("pnp_info");
+	xo_emit(
+	    "TYPE:    {:type/%-10s/%s} "
+	    "PNPINFO: {:pnp_info/%-28.*s/%.*s} "
+	    "BUS:     {:bus/%-28s/%s} "
+	    "DESCR:   {:descr/%-28s/%s}"
+	    "{:num_entries//%u}\n",
+	    "pnp_info", pnp_name_len, pnp_name, pnp_info->bus, pnp_info->descr,
+	    pnp_info->num_entry);
+	xo_open_list("pnp_table");
+	for (int i = 0; i < pnp_info->num_entry; i++) {
+		pnp_entry_decode(pnp_info->descr,
+			pnp_info->table + i * pnp_info->entry_len,
+			pnp_info->entry_len);
+	}
+	xo_close_list("pnp_table");
+	xo_close_instance("pnp_info");
 }
 
 /*
@@ -203,8 +289,10 @@ fineprint_version(char *sym_name, char *subs, uint32_t ver1)
 	int obj_name_len = subs - sym_name - 1;
 
 	xo_open_instance("module");
-	xo_emit("MODULE: {:module/%-28.*s/%.*s} VERSION: {:version/%-7u/%u}\n",
-		obj_name_len, obj_name, ver1);
+	xo_emit(
+	    "TYPE:    {:type/%-10s/%s} "
+	    "NAME:    {:name/%-28.*s/%.*s} VERSION: {:version/%-7u/%u}\n",
+	    "module", obj_name_len, obj_name, ver1);
 	xo_close_instance("module");
 }
 
@@ -297,9 +385,9 @@ process_module_file(char *filename)
 	 */
 
 	gelf_getehdr(elf, &ehdr);
-	if (ehdr.e_ident[EI_CLASS] == ELFCLASS32 && sizeof(void*) == 8)
+	if (ehdr.e_ident[EI_CLASS] == ELFCLASS32 && sizeof(void *) == 8)
 		xo_errx(EX_DATAERR, "Cannot process ELF32 on 64 bit machine!");
-	if (ehdr.e_ident[EI_CLASS] == ELFCLASS64 && sizeof(void*) == 4)
+	if (ehdr.e_ident[EI_CLASS] == ELFCLASS64 && sizeof(void *) == 4)
 		xo_errx(EX_DATAERR, "Cannot process ELF64 on 32 bit machine!");
 
 	xo_open_instance("file");
@@ -424,7 +512,7 @@ process_module_file(char *filename)
 				}
 				if (print_pnp && strstr(sym_name, MODULE_PNP) != NULL) {
 					rela_sym(elf, &sym, addr);
-					fineprint_pnp(sym_name, addr, sym.st_size);
+					fineprint_pnpinfo(sym_name, addr, sym.st_size);
 					pnp_count++;
 					continue;
 				}

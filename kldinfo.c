@@ -39,6 +39,162 @@ static bool	print_bin;
 static bool	print_pnp;
 static bool	print_ver;
 static bool	verbose;
+static Elf_Data *symtab_data;
+
+/*
+ * Figure out target base addr for symbol by index.
+ *
+ * First, find .symtab section to learn symbol section number,
+ * then extract section data and use data->d_buf as base addr.
+ */
+static void *
+reloc_get_target(Elf *elf, size_t sym_index)
+{
+	GElf_Shdr shdr;
+	GElf_Sym sym;
+	Elf_Scn *scn;
+	Elf_Data *target_sym_data;
+
+	/* Iterate sections to find .symtab data */
+
+	if (symtab_data == NULL) {
+		Elf_Scn *symtab_scn = NULL;
+
+		while ((symtab_scn = elf_nextscn(elf, symtab_scn)) != NULL) {
+			gelf_getshdr(symtab_scn, &shdr);
+			if (shdr.sh_type == SHT_SYMTAB)
+				break;  /* found .symtab */
+		}
+		if ((symtab_data = elf_getdata(symtab_scn, NULL)) == NULL)
+			xo_errx(EX_DATAERR, "Cannot get data for .symtab: %s",
+			    elf_errmsg(elf_errno()));
+	}
+
+	if (gelf_getsym(symtab_data, sym_index, &sym) == NULL)
+		xo_errx(EX_DATAERR, "Cannot find symbol #%zu: %s",
+		    sym_index, elf_errmsg(elf_errno()));
+	
+	if ((scn = elf_getscn(elf, sym.st_shndx)) == NULL)
+		xo_errx(EX_DATAERR, "Cannot get section #%hu: %s",
+		    sym.st_shndx, elf_errmsg(elf_errno()));
+	
+	if ((target_sym_data = elf_getdata(scn, NULL)) == NULL)
+		return 0; /* .text sections cannot be accessed */
+	
+	return target_sym_data->d_buf;
+}
+
+/*
+ * Perform relocation for all symbols.
+ */
+static void
+reloc_all(Elf *elf)
+{
+	Elf_Scn *scn = NULL;
+
+	symtab_data = NULL; /* this is new ELF file, reset symtab pointer */
+
+	while ((scn = elf_nextscn(elf, scn)) != NULL) {
+		GElf_Shdr sh;
+		Elf_Data *rel_data, *sym_data;
+		Elf_Scn *sym_scn;
+
+		if (gelf_getshdr(scn, &sh) == NULL) {
+			xo_warnx("no section header for %p", scn);
+			continue;
+		}
+		if (sh.sh_type != SHT_RELA && sh.sh_type != SHT_REL)
+			continue;
+		if (sh.sh_entsize == 0)
+			continue; /* bogus entry */
+
+		/* We found .rel.* or .rela.* section */
+		size_t count = sh.sh_size / sh.sh_entsize;
+		    
+		if (verbose)
+			printf("\tFound .rel sect: info = %u,"
+			    " entsize = %zu, count = %zu, link = %u\n",
+			    sh.sh_info, sh.sh_entsize, count, sh.sh_link);
+		    
+		if ((rel_data = elf_getdata(scn, NULL)) == NULL)
+			xo_errx(EX_DATAERR, "Cannot get data for .rel sect: %s",
+			    elf_errmsg(elf_errno()));
+
+		if ((sym_scn = elf_getscn(elf, sh.sh_info)) == NULL)
+			xo_errx(EX_DATAERR, "Cannot get sym section #%hu: %s",
+			    sh.sh_info, elf_errmsg(elf_errno()));
+		
+		if ((sym_data = elf_getdata(sym_scn, NULL)) == NULL)
+			xo_errx(EX_DATAERR, "Cannot get sym data for #%hu: %s",
+			    sh.sh_info, elf_errmsg(elf_errno()));
+
+		for (size_t i = 0; i < count; i++) {
+			if (sh.sh_type == SHT_RELA) {
+				GElf_Rela rela;
+				size_t sym_idx;
+
+				gelf_getrela(rel_data, i, &rela);
+				if (GELF_R_TYPE(rela.r_info) != R_X86_64_64 &&
+				    GELF_R_TYPE(rela.r_info) != R_AARCH64_ABS64)
+					continue;
+				sym_idx = GELF_R_SYM(rela.r_info);
+				if (verbose)
+				    printf("\tRela[%lu] idx = %zu,"
+					" r_offset = 0x%zx, r_addend = 0x%zx ",
+					i, sym_idx, rela.r_offset,
+					rela.r_addend);
+
+				void *targ_base = reloc_get_target(elf, sym_idx);
+				if (targ_base == NULL) {
+					if (verbose) printf("skipped\n");
+					continue;
+				}
+				void *location = sym_data->d_buf + rela.r_offset;
+				void *target = targ_base + rela.r_addend;
+				*(size_t *)location = (size_t)target;
+				if (verbose)
+					printf("location = %p, target = 0x%zx\n",
+					    location, *(size_t *)location);
+			}
+			if (sh.sh_type == SHT_REL) {
+				GElf_Rel rel;
+				size_t sym_idx;
+
+				gelf_getrel(rel_data, i, &rel);
+				if (GELF_R_TYPE(rel.r_info) != R_X86_64_32 &&
+				    GELF_R_TYPE(rel.r_info) != R_ARM_ABS32)
+					continue;
+				sym_idx = GELF_R_SYM(rel.r_info);
+				if (verbose)
+				    printf("\tRel[%lu] idx = %zu,"
+					" r_offset = 0x%zx ",
+					i, sym_idx, rel.r_offset);
+				void *targ_base = reloc_get_target(elf,
+					GELF_R_SYM(rel.r_info));
+				if (targ_base == NULL) {
+					if (verbose) printf("skipped\n");
+					continue;
+				}
+				void *location = sym_data->d_buf + rel.r_offset;
+				*(size_t *)location = (size_t)targ_base +
+					*(size_t *)location;
+				if (verbose)
+					printf("location = %p, target = 0x%zx\n",
+					    location, *(size_t *)location);
+			}
+		}
+
+	}
+}
+
+static void
+usage(void)
+{
+	xo_error("usage: %s [-abprv] file ...\n", getprogname());
+	xo_close_container("kldinfo");
+	xo_finish();
+	exit(EX_USAGE);
+}
 
 /*
  * Decode and print PNP INFO entry using format provided in descr.
@@ -47,8 +203,6 @@ static void
 pnp_entry_decode(const char* descr, const void *data, int entry_len)
 {
 	char *tuple, *tofree, *string, *name;
-
-	/* Tokenize descr string, walk over it, interpret data by type */
 
 	tofree = string = strdup(descr);
 	if (tofree == NULL)
@@ -66,139 +220,53 @@ pnp_entry_decode(const char* descr, const void *data, int entry_len)
 		}
 		*name++ = 0x0;
 
-		/* Print field name, type and value by obtained its type. */
+		/* Print field name and value according to its type. */
 
 		if (strcmp(tuple, "U32") == 0 || strcmp(tuple, "V32") == 0) {
-			xo_emit("{a:/0x%08x:%s/0x%08x} ", name, *(uint32_t *)data, name);
+			xo_emit("{:value/%s:0x%08X/%s:0x%08X} ", name,
+				*(uint32_t *)data);
 			data += 4;
 		}
 		else if (strcmp(tuple, "W32") == 0) {
-			xo_emit("{a:/0x%04x:%s/0x%04x} ", name, *(uint16_t *)data, name);
+			xo_emit("{:value/%s:0x%04X/%s:0x%04X} ", name,
+			    *(uint16_t *)data);
 			data += 2;
-			xo_emit("{a:/0x%04x:%s/0x%04x} ", name, *(uint16_t *)data, name);
+			xo_emit("{:value/%s:0x%04X/%s:0x%04X} ", name,
+			    *(uint16_t *)data);
 			data += 2;
 		}
 		else if (strcmp(tuple, "E") == 0) {
-			xo_emit("{a:/%X:%s/%X} ", name, *(uint32_t *)data, name);
-			data += 4;
+			xo_emit("{:value/%s:0x%08X/%s:0x%08X} ", name,
+			    *(uint64_t *)data);
+			data += 8;
 		}
 		else if (strcmp(tuple, "U16") == 0 || strcmp(tuple, "L16") == 0 ||
 			 strcmp(tuple, "G16") == 0 || strcmp(tuple, "M16") == 0 ||
 			 strcmp(tuple, "V16") == 0) {
-			xo_emit("{a:/0x%04x:%s/0x%04x} ", name, *(uint16_t *)data, name);
+			xo_emit("{:value/%s:0x%04X/%s:0x%04X} ", name,
+			    *(uint16_t *)data);
 			data += 2;
 		}
 		else if (strcmp(tuple, "U8") == 0 || strcmp(tuple, "V8") == 0) {
-			xo_emit("{a:/0x%02x:%s/0x%02x} ", name, *(uint8_t *)data, name);
+			xo_emit("{:value/%s:0x%04X/%s:0x%04X} ", name,
+			    *(uint8_t *)data);
 			data += 1;
 		}
-		else if (strcmp(tuple, "Z") == 0 || strcmp(tuple, "D") == 0) {
-			xo_emit("{a:/%s:%s/%s} ", name, (char *)data, name);
+		else if (strcmp(tuple, "D") == 0 || strcmp(tuple, "Z") == 0) {
+			xo_emit("{:value/%s:%s/%s:%s} ", name,
+				*(uint64_t *)data);
 			data += sizeof(void *);
 		}
 		else if (strcmp(tuple, "P") == 0) { /* Ignore this pointer */
 			data += sizeof(void *);
 		}
-		else if (strcmp(tuple, "T") == 0) { /* Key for whole table - stop */
+		else if (strcmp(tuple, "T") == 0) { /* Not supported */
 			data += sizeof(void *);
 		}
 	}
 	xo_emit("\n");
 	xo_close_instance("pnp_table_entry");
 	free(tofree);
-}
-
-/*
- * Perform relocation for given section number and address.
- */
-static void
-rela_sym(Elf *elf, GElf_Sym *sym, void *addr)
-{
-	Elf_Scn *scn = NULL;
-
-	if (verbose)
-		printf("\tRela for: section #%hu, value = 0x%zx, "
-		    "addr = %p, size = %zu\n", sym->st_shndx, sym->st_value,
-		    addr, sym->st_size);
-	
-	while ((scn = elf_nextscn(elf, scn)) != NULL) {
-		GElf_Shdr sh;
-
-		if (gelf_getshdr(scn, &sh) == NULL) {
-			xo_warnx("no section header for %p", scn);
-			continue;
-		}
-		if (sh.sh_type != SHT_RELA && sh.sh_type != SHT_REL)
-			continue;
-		if (sh.sh_info != sym->st_shndx)
-			continue;
-		if (sh.sh_entsize == 0)
-			continue; /* bogus entry */
-
-		/* We found .rel.rodata or .rela.rodata section */
-		size_t count = sh.sh_size / sh.sh_entsize;
-		    
-		if (verbose)
-			printf("\tFound rela table for .rodata: entsize = %zu,"
-			    " count = %zu\n",
-			    sh.sh_entsize, count);
-		    
-		Elf_Data *data = elf_getdata(scn, NULL);
-		if (data == NULL)
-			xo_errx(EX_DATAERR, "Cannot get rela for sect #%hu: %s",
-			    sym->st_shndx, elf_errmsg(elf_errno()));
-
-		for (size_t i = 0; i < count; i++) {
-			if (sh.sh_type == SHT_RELA) {
-				GElf_Sym target_sym;
-				GElf_Rela rela;
-
-				gelf_getrela(data, i, &rela);
-				size_t sym_idx = GELF_R_SYM(rela.r_info);
-
-				if (rela.r_offset >= sym->st_value &&
-				    rela.r_offset < sym->st_value + sym->st_size) {
-					if (verbose)
-					    printf("\tRela[%lu] r_offset = 0x%zx,"
-					        " sym_idx = %zu, r_addend = 0x%zx\n",
-						i, rela.r_offset, sym_idx,
-						rela.r_addend);
-					void *base = addr - sym->st_value;
-					void *entry = base + rela.r_offset;
-					void *val = base + rela.r_addend;
-					memcpy(entry, &val, sizeof(void *));
-				}
-			}
-			if (sh.sh_type == SHT_REL) {
-				GElf_Sym target_sym;
-				GElf_Rel rel;
-
-				gelf_getrel(data, i, &rel);
-				size_t sym_idx = GELF_R_SYM(rel.r_info);
-
-				if (rel.r_offset >= sym->st_value &&
-				    rel.r_offset < sym->st_value + sym->st_size) {
-					if (verbose)
-					    printf("\tRel[%lu] r_offset = 0x%zx,"
-					        " sym_idx = %zu\n",
-						i, rel.r_offset, sym_idx);
-					void *base = addr - sym->st_value;
-					void *entry = base + rel.r_offset;
-					*(size_t*)entry = (size_t)base +
-						*(size_t*)entry;
-				}
-			}
-		}
-	}
-}
-
-static void
-usage(void)
-{
-	xo_error("usage: %s [-abprv] file ...\n", getprogname());
-	xo_close_container("kldinfo");
-	xo_finish();
-	exit(EX_USAGE);
 }
 
 /*
@@ -218,26 +286,6 @@ fineprint_binary(char *sym_name, char *subs, size_t offset, size_t size)
 	xo_close_instance("binary");
 }
 
-/*
- * Extract KObj name from sym_name, dependency from subs and fine-print them.
- */
-static void
-fineprint_depend(char *sym_name, char *subs, uint32_t ver1, uint32_t ver2,
-    uint32_t ver3)
-{
-	char *dep_name = subs + sizeof(DEPEND_ON) - 1;
-	char *mod_name = sym_name + 1;
-	int mod_name_len = subs - sym_name - 1;
-
-	xo_open_instance("dependency");
-	xo_emit("TYPE:    {:type/%-10s/%s} "
-		"NAME:    {:object/%-28.*s/%.*s} DEPENDS: {:depends/%-28s/%s} "
-	        "VERSION: {:ver_pref/%7u} {:ver_min/%7u} {:ver_max/%7u}\n",
-		"object", mod_name_len, mod_name, dep_name, ver1, ver2, ver3);
-	xo_close_instance("dependency");
-}
-
-typedef struct { uint32_t vid; uint32_t pid;} pnp_info_entry_t;
 /*
  * Extract and fine-print pnp info.
  */
@@ -277,6 +325,25 @@ fineprint_pnpinfo(char *sym_name, void *addr, size_t size)
 	}
 	xo_close_list("pnp_table");
 	xo_close_instance("pnp_info");
+}
+
+/*
+ * Extract KObj name from sym_name, dependency from subs and fine-print them.
+ */
+static void
+fineprint_depend(char *sym_name, char *subs, uint32_t ver1, uint32_t ver2,
+    uint32_t ver3)
+{
+	char *dep_name = subs + sizeof(DEPEND_ON) - 1;
+	char *mod_name = sym_name + 1;
+	int mod_name_len = subs - sym_name - 1;
+
+	xo_open_instance("dependency");
+	xo_emit("TYPE:    {:type/%-10s/%s} "
+		"NAME:    {:object/%-28.*s/%.*s} DEPENDS: {:depends/%-28s/%s} "
+	        "VERSION: {:ver_pref/%7u} {:ver_min/%7u} {:ver_max/%7u}\n",
+		"object", mod_name_len, mod_name, dep_name, ver1, ver2, ver3);
+	xo_close_instance("dependency");
 }
 
 /*
@@ -361,8 +428,10 @@ find_module_file(char *name)
 static void
 process_module_file(char *filename)
 {
-	Elf_Scn *elf_scn = NULL;
+	GElf_Ehdr ehdr;
+	GElf_Shdr sh;
 	Elf *elf;
+	Elf_Scn *elf_scn = NULL;
 	size_t binary_count = 0, deps_count = 0, pnp_count = 0, scn_stab = 0;
 	int fd;
 
@@ -373,11 +442,6 @@ process_module_file(char *filename)
 	if (elf_getshdrstrndx(elf, &scn_stab) < 0)
 		xo_errx(EX_DATAERR, "ELF has no string table: %s",
 		    elf_errmsg(elf_errno()));
-	if (verbose)
-		printf("Section names are in section #%lu\n", scn_stab);
-
-	GElf_Ehdr ehdr;
-	GElf_Shdr sh;
 
 	/*
 	 * For simplicity, we do not allow processing modules of a different
@@ -389,6 +453,11 @@ process_module_file(char *filename)
 		xo_errx(EX_DATAERR, "Cannot process ELF32 on 64 bit machine!");
 	if (ehdr.e_ident[EI_CLASS] == ELFCLASS64 && sizeof(void *) == 4)
 		xo_errx(EX_DATAERR, "Cannot process ELF64 on 32 bit machine!");
+
+	reloc_all(elf);
+
+	if (verbose)
+		printf("Section names are in section #%lu\n", scn_stab);
 
 	xo_open_instance("file");
 	xo_emit("FILE: {:filename/%s}\n", filename);
@@ -511,7 +580,6 @@ process_module_file(char *filename)
 					}
 				}
 				if (print_pnp && strstr(sym_name, MODULE_PNP) != NULL) {
-					rela_sym(elf, &sym, addr);
 					fineprint_pnpinfo(sym_name, addr, sym.st_size);
 					pnp_count++;
 					continue;
